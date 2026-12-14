@@ -2099,6 +2099,18 @@ def run_conversation(
                     _original_api_kwargs = dict(api_kwargs)
                     _llm_middleware_trace = []
 
+                # The request-middleware/provider-profile boundary may return a
+                # fresh payload after the pre-call sanitizer. Re-run the same
+                # canonical sanitizer on the final chat-completions messages so
+                # an assistant ``tool_calls: []`` can never reach a strict
+                # OpenAI-compatible gateway (observed as messages[N].tool_calls
+                # must not be empty).
+                _wire_messages = api_kwargs.get("messages")
+                if isinstance(_wire_messages, list):
+                    api_kwargs["messages"] = agent._sanitize_api_messages(
+                        _wire_messages
+                    )
+
                 try:
                     from hermes_cli.plugins import (
                         has_hook,
