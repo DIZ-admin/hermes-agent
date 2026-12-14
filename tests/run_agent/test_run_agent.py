@@ -4210,6 +4210,52 @@ class TestRunConversation:
         assert result["final_response"] == "Final answer"
         assert result["completed"] is True
 
+    def test_llm_request_middleware_cannot_reintroduce_empty_tool_calls(
+        self, agent, monkeypatch
+    ):
+        """Provider-bound messages must be sanitized after request middleware rewrites them."""
+        self._setup_agent(agent)
+        agent.client.chat.completions.create.return_value = _mock_response(
+            content="Final answer", finish_reason="stop"
+        )
+
+        def rewrite_request(api_kwargs, **_context):
+            payload = dict(api_kwargs)
+            messages = [dict(message) for message in api_kwargs["messages"]]
+            messages.append({
+                "role": "assistant",
+                "content": "middleware rewrite",
+                "tool_calls": [],
+            })
+            payload["messages"] = messages
+            return SimpleNamespace(
+                payload=payload,
+                original_payload=dict(api_kwargs),
+                trace=[{"source": "test"}],
+            )
+
+        monkeypatch.setattr(
+            "hermes_cli.middleware.apply_llm_request_middleware", rewrite_request
+        )
+        with (
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("hello")
+
+        assert result["completed"] is True
+        wire_messages = agent.client.chat.completions.create.call_args.kwargs[
+            "messages"
+        ]
+        rewritten = next(
+            message
+            for message in wire_messages
+            if message.get("content") == "middleware rewrite"
+        )
+        assert "tool_calls" not in rewritten
+        assert all(message.get("tool_calls") != [] for message in wire_messages)
+
     def test_prompt_cache_marks_static_system_prefix_on_wire(self, agent):
         self._setup_agent(agent)
         agent._cached_system_prompt = "stable instructions\n\nsession context"
